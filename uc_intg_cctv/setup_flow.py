@@ -113,20 +113,22 @@ class CCTVSetupFlow(BaseSetupFlow[CCTVConfig]):
     ) -> CCTVConfig | RequestUserInput:
         """Handle manual camera URL setup."""
         if "camera_count" not in input_values:
+            existing = self.selected_config_entry
+            saved = existing if existing and existing.source_type == SOURCE_MANUAL else None
             return RequestUserInput(
                 {"en": "Manual Camera Setup"},
                 [
                     {
                         "id": "name",
                         "label": {"en": "Device Name"},
-                        "field": {"text": {"value": "Security Cameras"}},
+                        "field": {"text": {"value": saved.name if saved else "Security Cameras"}},
                     },
                     {
                         "id": "camera_count",
                         "label": {"en": "Number of Cameras"},
                         "field": {
                             "number": {
-                                "value": 1,
+                                "value": min(max(len(saved.cameras), 1), 10) if saved else 1,
                                 "min": 1,
                                 "max": 10,
                                 "steps": 1,
