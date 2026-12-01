@@ -235,6 +235,12 @@ class CCTVClient:
 
         return await self._http_get_snapshot(camera.get("url", ""))
 
+    async def rtsp_url(self, camera: dict) -> str | None:
+        """RTSP URL of a Synology camera (None for manual cameras or when unavailable)."""
+        if self._config.source_type != SOURCE_SYNOLOGY or not self._session:
+            return None
+        return await self._get_rtsp_for_camera_id(camera.get("id", 0))
+
     async def keep_alive(self) -> bool:
         """Light call that keeps the DSM session warm; re-logs in silently if it expired."""
         if self._config.source_type != SOURCE_SYNOLOGY:

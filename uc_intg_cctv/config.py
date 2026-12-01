@@ -7,7 +7,13 @@ Configuration for the Security Camera integration.
 
 from dataclasses import dataclass, field
 
-from uc_intg_cctv.const import DEFAULT_REFRESH_RATE, SOURCE_MANUAL, SYNOLOGY_DEFAULT_HTTPS_PORT
+from uc_intg_cctv.const import (
+    DEFAULT_REFRESH_RATE,
+    SOURCE_MANUAL,
+    SYNOLOGY_DEFAULT_HTTPS_PORT,
+    WEBVIEW_DEFAULT_HOST,
+    WEBVIEW_DEFAULT_PORT,
+)
 
 
 @dataclass
@@ -28,3 +34,7 @@ class CCTVConfig:
     synology_device_id: str = ""
     synology_syno_token: str = ""
     refresh_rate: int = DEFAULT_REFRESH_RATE
+    use_webview: bool = False
+    webview_host: str = WEBVIEW_DEFAULT_HOST
+    webview_port: int = WEBVIEW_DEFAULT_PORT
+    webview_token: str = ""

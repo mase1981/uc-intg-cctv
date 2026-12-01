@@ -116,6 +116,9 @@ jobs:
                 --hidden-import uc_intg_cctv.const \
                 --hidden-import uc_intg_cctv.media_player \
                 --hidden-import uc_intg_cctv.select \
+                --hidden-import uc_intg_cctv.stream \
+                --hidden-import uc_intg_cctv.rtsp_stream \
+                --hidden-import uc_intg_cctv.webview \
                 --paths . \
                 uc_intg_cctv/__init__.py
             '

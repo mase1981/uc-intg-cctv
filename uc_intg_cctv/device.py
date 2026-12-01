@@ -23,6 +23,7 @@ from ucapi_framework import PollingDevice
 from uc_intg_cctv.client import CCTVClient, CredentialError, optimize_image
 from uc_intg_cctv.config import CCTVConfig
 from uc_intg_cctv.const import MAX_CONSECUTIVE_FAILURES
+from uc_intg_cctv.stream import StreamServer
 
 _LOG = logging.getLogger(__name__)
 
@@ -55,6 +56,9 @@ class CCTVDevice(PollingDevice):
         self._was_streaming: bool = False
         self._needs_setup: str = ""  # why DSM rejected the login (setup > Update fixes it)
         self._last_keepalive: float = time.monotonic()
+        self._last_frame_connect: float = 0.0
+        if device_config.use_webview:
+            StreamServer.instance().register(self)
 
     @property
     def identifier(self) -> str:
@@ -102,6 +106,10 @@ class CCTVDevice(PollingDevice):
     def needs_setup(self) -> str:
         return self._needs_setup
 
+    @property
+    def webview_token(self) -> str:
+        return self._config.webview_token
+
     def _persist_auth(self, sid: str | None, device_id: str | None, syno_token: str | None) -> None:
         """Persist refreshed Synology credentials to disk so they survive reboots."""
         if self._config.source_type != "synology":
@@ -128,6 +136,8 @@ class CCTVDevice(PollingDevice):
             if self._needs_setup or self._last_auth_terminal or attempt == STARTUP_ATTEMPTS:
                 break
             await asyncio.sleep(STARTUP_RETRY_DELAY)
+        if self._config.use_webview:
+            await StreamServer.instance().start()
         self.push_update()
         return self._client
 
@@ -295,6 +305,31 @@ class CCTVDevice(PollingDevice):
             self._state = "UNAVAILABLE"
             self._reconnect_poll_count = 0
 
+    async def fetch_frame(self, index: int) -> bytes | None:
+        """Snapshot of one camera for the web view stream (own connection handling, no UI state)."""
+        if (
+            (self._client is None or self._state == "UNAVAILABLE")
+            and not (self._needs_setup or self._last_auth_terminal)
+            and time.monotonic() - self._last_frame_connect >= RECONNECT_MIN
+        ):
+            self._last_frame_connect = time.monotonic()
+            await self._connect_once()
+        if self._client is None or self._state == "UNAVAILABLE" or not 0 <= index < len(self._config.cameras):
+            return None
+        async with self._snapshot_lock:
+            data = await self._client.get_snapshot(self._config.cameras[index])
+        if self._client and self._client.credential_error:
+            self._set_needs_setup(str(self._client.credential_error))
+            self.push_update()
+            return None
+        return data
+
+    async def rtsp_target(self, index: int) -> str | None:
+        """RTSP URL for a camera's live view, or None when it has to use snapshots."""
+        if self._client is None or self._state == "UNAVAILABLE" or not 0 <= index < len(self._config.cameras):
+            return None
+        return await self._client.rtsp_url(self._config.cameras[index])
+
     async def start_streaming(self) -> bool:
         """Start fetching snapshots on each poll cycle. Returns False if the source is unavailable."""
         if self._client is None or self._state == "UNAVAILABLE":
@@ -335,6 +370,8 @@ class CCTVDevice(PollingDevice):
         self._was_streaming = self._streaming
         self._streaming = False
         self._snapshot_base64 = ""
+        if self._config.use_webview:
+            await StreamServer.instance().stop_hubs(self.identifier)
         async with self._connect_lock:
             if self._client:
                 await self._client.close(logout=False)

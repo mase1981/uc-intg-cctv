@@ -32,6 +32,7 @@ If you find this integration useful, consider supporting development:
 - **Manual URL** - Works with any camera or NVR (Reolink, Hikvision, Dahua, Blue Iris, Amcrest, Axis, UniFi, etc.)
 - **Multi-Camera** - Up to 50 cameras per integration, switch via source selector or dedicated select entity
 - **Auto Refresh** - 6-second snapshot updates while viewing
+- **Live Camera Views** - Optional smoother live view per camera as a web view (Remote firmware 2.14.0+)
 - **Reboot Persistent** - Survives remote reboots with automatic reconnection
 - **Self-Signed SSL** - Works with HTTPS cameras using self-signed certificates
 - **Resource Efficient** - Stops pulling snapshots when not viewing
@@ -123,12 +124,22 @@ docker run -d --name uc-cctv --restart unless-stopped --network host -v cctv-con
 
 Snapshots refresh every 6 seconds while viewing. Tapping the screen (play/pause) is suppressed as this is a snapshot viewer, not a video player.
 
+## Live Camera Views (optional, firmware 2.14.0+)
+
+Turn on **Live camera views** in the setup screen (run setup again and choose Update for an existing install). Each camera then gets a web view entity that shows a live picture at up to 4 frames per second, instead of one snapshot every 6 seconds. Add the web view entities to a page or to an activity as a web view widget (at least 3x3).
+
+- Off by default; with it off nothing changes. Older firmware never shows the web view entities.
+- The picture is only fetched while a web view is open, and stops a few seconds after you close it.
+- Synology cameras keep one RTSP connection open while you watch; a shorter key frame interval in the camera or Surveillance Station profile gives more frames per second.
+- The picture pauses when the Remote's display dims or turns off, and resumes when it wakes.
+
 ## Entities Created
 
 | Entity | Type | Purpose |
 |--------|------|---------|
 | Media Player | `media_player` | Displays camera snapshots on screen |
 | Camera Select | `select` | Switch cameras with next/previous support |
+| Live view (optional) | `webview` | One live camera view per camera (firmware 2.14.0+) |
 
 ## License
 

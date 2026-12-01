@@ -13,6 +13,7 @@ from uc_intg_cctv.config import CCTVConfig
 from uc_intg_cctv.device import CCTVDevice
 from uc_intg_cctv.media_player import CCTVMediaPlayer
 from uc_intg_cctv.select import CameraSelect
+from uc_intg_cctv.webview import create_webviews
 
 _LOG = logging.getLogger(__name__)
 
@@ -26,6 +27,7 @@ class CCTVDriver(BaseIntegrationDriver[CCTVDevice, CCTVConfig]):
             entity_classes=[
                 CCTVMediaPlayer,
                 lambda cfg, dev: [CameraSelect(cfg, dev)] if len(cfg.cameras) > 1 else [],
+                create_webviews,
             ],
             driver_id="uc-intg-cctv",
         )

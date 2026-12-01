@@ -1,0 +1,79 @@
+"""
+Persistent RTSP keyframe reader for the live camera web views.
+
+One RTSP connection stays open while a camera is watched. Only key frames are
+decoded (a clean picture, and far less work than decoding every frame of an
+H.265 stream), and the reader waits at least twice as long as the last frame
+took to decode, so a heavy camera can never use more than about a third of a core.
+
+:copyright: (c) 2026 by Meir Miyara.
+:license: MPL-2.0, see LICENSE for more details.
+"""
+
+import io
+import logging
+import threading
+import time
+from collections.abc import Callable
+
+import av
+
+from uc_intg_cctv.const import (
+    WEBVIEW_FRAME_WIDTH,
+    WEBVIEW_JPEG_QUALITY,
+    WEBVIEW_MAX_FPS,
+)
+
+_LOG = logging.getLogger(__name__)
+
+RTSP_SOCKET_TIMEOUT_US = 5_000_000
+DUTY_FACTOR = 2.0
+
+
+def read_keyframes(
+    rtsp_url: str,
+    camera_id: int,
+    on_frame: Callable[[bytes], None],
+    stop: threading.Event,
+) -> int:
+    """Deliver JPEG key frames to on_frame until stopped or the stream ends.
+
+    Blocking: run it in a worker thread. Returns the number of frames delivered.
+    """
+    container = None
+    delivered = 0
+    ready_at = 0.0
+    try:
+        container = av.open(
+            rtsp_url,
+            options={"rtsp_transport": "tcp", "timeout": str(RTSP_SOCKET_TIMEOUT_US)},
+            timeout=RTSP_SOCKET_TIMEOUT_US / 1_000_000,
+        )
+        stream = container.streams.video[0]
+        context = stream.codec_context
+        context.thread_type = "AUTO"
+        for packet in container.demux(stream):
+            if stop.is_set():
+                break
+            started = time.monotonic()
+            # "ALL" discards the packet without decoding while the duty-cycle wait runs.
+            context.skip_frame = "NONKEY" if started >= ready_at else "ALL"
+            for frame in packet.decode():
+                scale = min(WEBVIEW_FRAME_WIDTH / frame.width, 1.0)
+                image = frame.to_image(
+                    width=max(1, round(frame.width * scale)),
+                    height=max(1, round(frame.height * scale)),
+                )
+                buf = io.BytesIO()
+                image.save(buf, format="JPEG", quality=WEBVIEW_JPEG_QUALITY)
+                on_frame(buf.getvalue())
+                delivered += 1
+                took = time.monotonic() - started
+                ready_at = time.monotonic() + max(1.0 / WEBVIEW_MAX_FPS, took * DUTY_FACTOR)
+                break
+    except Exception as err:  # pylint: disable=broad-exception-caught
+        _LOG.debug("RTSP key frame reader for camera %d ended: %s", camera_id, err)
+    finally:
+        if container:
+            container.close()
+    return delivered

@@ -17,6 +17,7 @@ from ucapi_framework import BaseConfigManager, get_config_path
 from uc_intg_cctv.config import CCTVConfig
 from uc_intg_cctv.driver import CCTVDriver
 from uc_intg_cctv.setup_flow import CCTVSetupFlow
+from uc_intg_cctv.stream import StreamServer
 
 try:
     driver_path = Path(__file__).parent.parent.absolute() / "driver.json"
@@ -58,6 +59,8 @@ async def main():
     await driver.register_all_device_instances(connect=False)
 
     device_count = len(list(config_manager.all()))
+    if any(cfg.use_webview for cfg in config_manager.all()):
+        await StreamServer.instance().start()
     if device_count > 0:
         await driver.api.set_device_state(DeviceStates.CONNECTED)
     else:

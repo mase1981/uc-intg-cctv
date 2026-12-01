@@ -6,6 +6,7 @@ CCTV setup flow for manual URLs and Synology Surveillance Station.
 """
 
 import logging
+import secrets
 from typing import Any
 
 from ucapi import RequestUserInput
@@ -31,6 +32,12 @@ def _error_field(error: str) -> list[dict]:
         "label": {"en": "Problem"},
         "field": {"label": {"value": {"en": error}}},
     }]
+
+
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes", "on")
+    return bool(value)
 
 
 class CCTVSetupFlow(BaseSetupFlow[CCTVConfig]):
@@ -59,9 +66,29 @@ class CCTVSetupFlow(BaseSetupFlow[CCTVConfig]):
                             ],
                         }
                     },
-                }
+                },
+                {
+                    "id": "use_webview",
+                    "label": {"en": "Live camera views (needs Remote firmware 2.14.0+)"},
+                    "field": {"checkbox": {"value": bool(existing.use_webview) if existing else False}},
+                },
             ],
         )
+
+    def _webview_settings(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Live-view fields for a new config; keeps the saved token, port and host on Update."""
+        existing = self.selected_config_entry
+        enabled = _as_bool(state.get("use_webview", existing.use_webview if existing else False))
+        settings: dict[str, Any] = {"use_webview": enabled}
+        if existing:
+            settings.update(
+                webview_host=existing.webview_host,
+                webview_port=existing.webview_port,
+                webview_token=existing.webview_token,
+            )
+        if enabled and not settings.get("webview_token"):
+            settings["webview_token"] = secrets.token_urlsafe(24)
+        return settings
 
     async def query_device(
         self, input_values: dict[str, Any]
@@ -174,6 +201,7 @@ class CCTVSetupFlow(BaseSetupFlow[CCTVConfig]):
             source_type=SOURCE_MANUAL,
             cameras=cameras,
             refresh_rate=DEFAULT_REFRESH_RATE,
+            **self._webview_settings(input_values),
         )
 
     # --- Synology Flow ---
@@ -334,6 +362,7 @@ class CCTVSetupFlow(BaseSetupFlow[CCTVConfig]):
                 synology_device_id=device_id,
                 synology_syno_token=syno_token,
                 refresh_rate=DEFAULT_REFRESH_RATE,
+                **self._webview_settings(input_values),
             )
 
         finally:
