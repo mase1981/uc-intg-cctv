@@ -1,0 +1,15 @@
+name: UAT
+
+on:
+  pull_request:
+  push:
+    branches-ignore: [main]
+    tags-ignore: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  uat:
+    uses: mase1981/uc-simulator/.github/workflows/uat-reusable.yml@main
