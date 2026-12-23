@@ -13,6 +13,7 @@ With decode_all every frame is decoded, so the cost follows the camera's frame r
 
 import io
 import logging
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -29,6 +30,15 @@ _LOG = logging.getLogger(__name__)
 
 RTSP_SOCKET_TIMEOUT_US = 5_000_000
 DUTY_FACTOR = 2.0
+DECODER_NICE = 15
+
+
+def lower_priority() -> None:
+    """Let the Remote's UI and the driver's event loop win over video decoding."""
+    try:
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), DECODER_NICE)
+    except (AttributeError, OSError):
+        pass
 
 
 def read_keyframes(
@@ -49,6 +59,7 @@ def read_keyframes(
     container = None
     delivered = 0
     ready_at = 0.0
+    lower_priority()
     try:
         container = av.open(
             rtsp_url,
@@ -58,6 +69,7 @@ def read_keyframes(
         stream = container.streams.video[0]
         context = stream.codec_context
         context.thread_type = "AUTO"
+        context.thread_count = 0 if decode_all else 1
         for packet in container.demux(stream):
             if stop.is_set():
                 break

@@ -43,6 +43,7 @@ from uc_intg_cctv.const import (
     SYNOLOGY_REAUTH_CODES,
     SYNOLOGY_TERMINAL_CODES,
 )
+from uc_intg_cctv.rtsp_stream import lower_priority
 
 _LOG = logging.getLogger(__name__)
 
@@ -693,6 +694,7 @@ class CCTVClient:
         display size here, off the event loop.
         """
         container = None
+        lower_priority()
         try:
             # "timeout" is the RTSP socket timeout; the older "stimeout" name is
             # ignored by FFmpeg 5+, which left a stalled stream hanging forever.
@@ -704,6 +706,7 @@ class CCTVClient:
             stream = container.streams.video[0]
             stream.codec_context.skip_frame = "NONKEY"
             stream.codec_context.thread_type = "AUTO"
+            stream.codec_context.thread_count = 1
             deadline = time.monotonic() + RTSP_DECODE_DEADLINE
             for packet in container.demux(stream):
                 if time.monotonic() > deadline:

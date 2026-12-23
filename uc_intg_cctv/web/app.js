@@ -10,7 +10,7 @@
   const TOUR = [0, 5, 10, 30];
   const THUMB_MS = 3000;
   const THUMB_TICK_MS = 400;
-  const THUMB_TIMEOUT_MS = 10000;
+  const THUMB_TIMEOUT_MS = 25000;
   const STALL_MS = 20000;
   const FIRST_FRAME_MS = 12000;
   const app = $("app");
