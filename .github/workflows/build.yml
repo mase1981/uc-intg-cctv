@@ -104,6 +104,7 @@ jobs:
 
               pyinstaller --clean --onedir --name driver --strip \
                 --add-data driver.json:. \
+                --add-data uc_intg_cctv/web:uc_intg_cctv/web \
                 --collect-all zeroconf \
                 --collect-all ucapi \
                 --collect-all ucapi_framework \
@@ -128,6 +129,9 @@ jobs:
           mkdir -p artifacts/bin
           mv dist/driver/* artifacts/bin/
           cp driver.json artifacts/
+          for f in index.html app.js style.css; do
+            find artifacts/bin -path "*uc_intg_cctv/web/$f" | grep -q . || { echo "::error::$f is missing from the build"; exit 1; }
+          done
           echo "ARTIFACT_NAME=uc-intg-${{ env.DRIVER_ID }}-${{ env.VERSION }}-aarch64" >> $GITHUB_ENV
 
       - run: tar czvf ${{ env.ARTIFACT_NAME }}.tar.gz -C ${GITHUB_WORKSPACE}/artifacts .

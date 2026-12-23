@@ -10,6 +10,7 @@
   const TOUR = [0, 5, 10, 30];
   const THUMB_MS = 3000;
   const THUMB_TICK_MS = 400;
+  const THUMB_TIMEOUT_MS = 10000;
   const STALL_MS = 20000;
   const FIRST_FRAME_MS = 12000;
   const app = $("app");
@@ -18,7 +19,7 @@
   const state = {
     cam: Math.min(Math.max(boot.cam || 1, 1), count || 1),
     full: false, paused: false, rotated: false, tour: 0,
-    on: false, gen: 0, front: 0, cid: "", seq: 0, firstTimer: 0, retryTimer: 0, lastOk: 0, uiTimer: 0, toastTimer: 0,
+    on: false, gen: 0, front: 0, cid: "", cidCam: 1, seq: 0, firstTimer: 0, retryTimer: 0, lastOk: 0, uiTimer: 0, toastTimer: 0,
   };
   const vid = Math.random().toString(36).slice(2);
   const tiles = [];
@@ -68,7 +69,7 @@
     clearTimeout(state.firstTimer);
     clearTimeout(state.retryTimer);
     state.gen += 1;
-    if (state.cid) releaseStream(state.cid, state.cam);
+    if (state.cid) releaseStream(state.cid, state.cidCam);
     state.cid = "";
     state.on = false;
     feeds.forEach((img) => { img.onload = img.onerror = null; img.removeAttribute("src"); img.classList.remove("on"); });
@@ -81,11 +82,12 @@
     clearTimeout(state.firstTimer);
     const gen = ++state.gen;
     const previous = state.cid;
-    const previousCam = state.cam;
+    const previousCam = state.cidCam;
     const incoming = 1 - state.front;
     const img = feeds[incoming];
     const cid = vid + "-" + gen;
     state.cid = cid;
+    state.cidCam = state.cam;
     state.on = true;
     state.lastOk = Date.now();
     setPill("warn", "CONNECTING");
@@ -126,7 +128,7 @@
     state.gen += 1;
     const old = state.cid;
     state.cid = "";
-    if (old) releaseStream(old, state.cam);
+    if (old) releaseStream(old, state.cidCam);
     state.on = false;
     feeds.forEach((img) => { img.onload = img.onerror = null; img.removeAttribute("src"); img.classList.remove("on"); });
     setPill("warn", "OFFLINE");
@@ -138,6 +140,7 @@
     if (!wanted() || state.paused || state.on) return;
     try {
       const response = await fetch("/health", { cache: "no-store" });
+      if (!wanted() || state.paused || state.on) return;
       if (response.ok) { connect(); return; }
     } catch { /* origin not reachable yet */ }
     state.retryTimer = setTimeout(reconnectWhenReachable, 2500);
@@ -156,7 +159,7 @@
   function selectCamera(n, direction) {
     if (!count || boot.solo) return;
     n = ((n - 1 + count) % count) + 1;
-    if (n === state.cam && state.on) return;
+    if (n === state.cam && state.on) { restartTour(); return; }
     state.cam = n;
     store.set("cam", String(n));
     updateHeader();
@@ -225,7 +228,14 @@
 
   async function loadThumb(tile) {
     try {
-      const response = await fetch(api("/thumb/" + boot.device + "/" + tile.n + ".jpg"), { cache: "no-store" });
+      const abort = new AbortController();
+      const cut = setTimeout(() => abort.abort(), THUMB_TIMEOUT_MS);
+      let response;
+      try {
+        response = await fetch(api("/thumb/" + boot.device + "/" + tile.n + ".jpg"), { cache: "no-store", signal: abort.signal });
+      } finally {
+        clearTimeout(cut);
+      }
       if (!response.ok) throw new Error(String(response.status));
       const url = URL.createObjectURL(await response.blob());
       const old = tile.url;
@@ -250,11 +260,15 @@
     if (!due) return;
     thumbBusy = true;
     const started = Date.now();
-    const ok = await loadThumb(due);
-    const took = Date.now() - started;
-    due.next = Date.now() + (ok ? Math.max(THUMB_MS, took * 20) : Math.max(THUMB_MS * 2, took * 20));
-    thumbGapUntil = Date.now() + took;
-    thumbBusy = false;
+    let ok = false;
+    try {
+      ok = await loadThumb(due);
+    } finally {
+      const took = Date.now() - started;
+      due.next = Date.now() + (ok ? Math.max(THUMB_MS, took * 20) : Math.max(THUMB_MS * 2, took * 20));
+      thumbGapUntil = Date.now() + took;
+      thumbBusy = false;
+    }
   }
 
   async function pollStatus() {
@@ -347,7 +361,7 @@
     store.set("tour", String(index));
     restartTour();
   }
-  function cycleTour() { setTour((state.tour + 1) % TOUR.length); toast(TOUR[state.tour] ? "Tour every " + TOUR[state.tour] + " s" : "Tour off"); }
+  function cycleTour() { if (count < 2 || boot.solo) return; setTour((state.tour + 1) % TOUR.length); toast(TOUR[state.tour] ? "Tour every " + TOUR[state.tour] + " s" : "Tour off"); }
   function stopTour() { const fill = $("tour-fill"); fill.classList.remove("run"); fill.style.animationDuration = ""; }
   function restartTour() {
     stopTour();

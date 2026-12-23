@@ -5,6 +5,7 @@ One RTSP connection stays open while a camera is watched. Only key frames are
 decoded (a clean picture, and far less work than decoding every frame of an
 H.265 stream), and the reader waits at least twice as long as the last frame
 took to decode, so a heavy camera can never use more than about a third of a core.
+With decode_all every frame is decoded, so the cost follows the camera's frame rate.
 
 :copyright: (c) 2026 by Meir Miyara.
 :license: MPL-2.0, see LICENSE for more details.

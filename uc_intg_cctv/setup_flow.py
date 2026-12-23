@@ -27,7 +27,11 @@ from uc_intg_cctv.const import (
 
 _LOG = logging.getLogger(__name__)
 
-HOST_PATTERN = re.compile(r"[A-Za-z0-9.\-]{1,253}")
+HOST_PATTERN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.\-]{0,251}[A-Za-z0-9])?")
+
+
+def _valid_host(host: str) -> bool:
+    return bool(HOST_PATTERN.fullmatch(host)) and ".." not in host and host != "0.0.0.0"
 
 
 def _error_field(error: str) -> list[dict]:
@@ -105,7 +109,7 @@ class CCTVSetupFlow(BaseSetupFlow[CCTVConfig]):
         enabled = _as_bool(state.get("use_webview", existing.use_webview if existing else False))
         quality = state.get("webview_quality") or (existing.webview_quality if existing else WEBVIEW_QUALITY_EFFICIENT)
         host = str(state.get("webview_host") or "").strip()
-        if not HOST_PATTERN.fullmatch(host):
+        if not _valid_host(host):
             host = existing.webview_host if existing else WEBVIEW_DEFAULT_HOST
         settings: dict[str, Any] = {
             "use_webview": enabled,
