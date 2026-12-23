@@ -110,6 +110,10 @@ class CCTVDevice(PollingDevice):
     def webview_token(self) -> str:
         return self._config.webview_token
 
+    @property
+    def webview_quality(self) -> str:
+        return self._config.webview_quality
+
     def _persist_auth(self, sid: str | None, device_id: str | None, syno_token: str | None) -> None:
         """Persist refreshed Synology credentials to disk so they survive reboots."""
         if self._config.source_type != "synology":

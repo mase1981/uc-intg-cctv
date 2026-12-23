@@ -6,6 +6,7 @@ CCTV setup flow for manual URLs and Synology Surveillance Station.
 """
 
 import logging
+import re
 import secrets
 from typing import Any
 
@@ -19,9 +20,14 @@ from uc_intg_cctv.const import (
     SOURCE_MANUAL,
     SOURCE_SYNOLOGY,
     SYNOLOGY_DEFAULT_HTTPS_PORT,
+    WEBVIEW_DEFAULT_HOST,
+    WEBVIEW_QUALITY_EFFICIENT,
+    WEBVIEW_QUALITY_SMOOTH,
 )
 
 _LOG = logging.getLogger(__name__)
+
+HOST_PATTERN = re.compile(r"[A-Za-z0-9.\-]{1,253}")
 
 
 def _error_field(error: str) -> list[dict]:
@@ -72,6 +78,24 @@ class CCTVSetupFlow(BaseSetupFlow[CCTVConfig]):
                     "label": {"en": "Live camera views (needs Remote firmware 2.14.0+)"},
                     "field": {"checkbox": {"value": bool(existing.use_webview) if existing else False}},
                 },
+                {
+                    "id": "webview_quality",
+                    "label": {"en": "Live view frame rate"},
+                    "field": {
+                        "dropdown": {
+                            "value": existing.webview_quality if existing else WEBVIEW_QUALITY_EFFICIENT,
+                            "items": [
+                                {"id": WEBVIEW_QUALITY_EFFICIENT, "label": {"en": "Efficient (key frames, light on the Remote)"}},
+                                {"id": WEBVIEW_QUALITY_SMOOTH, "label": {"en": "Smooth (more frames, needs a Docker/NAS host)"}},
+                            ],
+                        }
+                    },
+                },
+                {
+                    "id": "webview_host",
+                    "label": {"en": "Live view address (127.0.0.1 on the Remote, LAN IP for Docker)"},
+                    "field": {"text": {"value": existing.webview_host if existing else WEBVIEW_DEFAULT_HOST}},
+                },
             ],
         )
 
@@ -79,10 +103,17 @@ class CCTVSetupFlow(BaseSetupFlow[CCTVConfig]):
         """Live-view fields for a new config; keeps the saved token, port and host on Update."""
         existing = self.selected_config_entry
         enabled = _as_bool(state.get("use_webview", existing.use_webview if existing else False))
-        settings: dict[str, Any] = {"use_webview": enabled}
+        quality = state.get("webview_quality") or (existing.webview_quality if existing else WEBVIEW_QUALITY_EFFICIENT)
+        host = str(state.get("webview_host") or "").strip()
+        if not HOST_PATTERN.fullmatch(host):
+            host = existing.webview_host if existing else WEBVIEW_DEFAULT_HOST
+        settings: dict[str, Any] = {
+            "use_webview": enabled,
+            "webview_quality": quality if quality in (WEBVIEW_QUALITY_EFFICIENT, WEBVIEW_QUALITY_SMOOTH) else WEBVIEW_QUALITY_EFFICIENT,
+            "webview_host": host,
+        }
         if existing:
             settings.update(
-                webview_host=existing.webview_host,
                 webview_port=existing.webview_port,
                 webview_token=existing.webview_token,
             )

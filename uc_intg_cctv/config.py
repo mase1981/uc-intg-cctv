@@ -13,6 +13,7 @@ from uc_intg_cctv.const import (
     SYNOLOGY_DEFAULT_HTTPS_PORT,
     WEBVIEW_DEFAULT_HOST,
     WEBVIEW_DEFAULT_PORT,
+    WEBVIEW_QUALITY_EFFICIENT,
 )
 
 
@@ -38,3 +39,4 @@ class CCTVConfig:
     webview_host: str = WEBVIEW_DEFAULT_HOST
     webview_port: int = WEBVIEW_DEFAULT_PORT
     webview_token: str = ""
+    webview_quality: str = WEBVIEW_QUALITY_EFFICIENT

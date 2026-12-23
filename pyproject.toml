@@ -34,6 +34,9 @@ dynamic = ["version"]
 [tool.setuptools]
 packages = ["uc_intg_cctv"]
 
+[tool.setuptools.package-data]
+uc_intg_cctv = ["web/*"]
+
 [tool.setuptools.dynamic]
 version = {attr = "uc_intg_cctv.__version__"}
 

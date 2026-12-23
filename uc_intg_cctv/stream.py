@@ -1,8 +1,8 @@
 """
-Local MJPEG server behind the camera web view entities.
+Local server behind the camera web views: the viewer app, MJPEG streams and thumbnails.
 
-One producer per camera fetches snapshots while somebody is watching and shares
-the latest frame with every viewer; it stops shortly after the last viewer leaves.
+One producer per camera fetches frames while somebody is watching and shares the
+latest frame with every viewer; it stops shortly after the last viewer leaves.
 
 :copyright: (c) 2026 by Meir Miyara.
 :license: MPL-2.0, see LICENSE for more details.
@@ -11,12 +11,14 @@ the latest frame with every viewer; it stops shortly after the last viewer leave
 import asyncio
 import hmac
 import io
+import json
 import logging
 import socket
 import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from html import escape
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from aiohttp import web
@@ -30,6 +32,11 @@ from uc_intg_cctv.const import (
     WEBVIEW_JPEG_QUALITY,
     WEBVIEW_MAX_FPS,
     WEBVIEW_MAX_VIEWERS,
+    WEBVIEW_PROFILES,
+    WEBVIEW_THUMB_CONCURRENCY,
+    WEBVIEW_THUMB_QUALITY,
+    WEBVIEW_THUMB_TTL,
+    WEBVIEW_THUMB_WIDTH,
     WEBVIEW_TOKEN_HEADER,
 )
 
@@ -49,48 +56,36 @@ RESERVED_PORTS = frozenset(range(8000, 9201)) | {13333}
 WRITE_TIMEOUT = 10.0
 _RTSP_POOL = ThreadPoolExecutor(max_workers=WEBVIEW_MAX_VIEWERS, thread_name_prefix="cctv-rtsp")
 
-PAGE = """<!doctype html>
-<html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<style>html,body{{margin:0;height:100%;background:#000}}
-img{{display:block;width:100%;height:100%;object-fit:contain}}</style></head>
-<body><img id="v" alt="{title}">
-<script>
-var v=document.getElementById('v'),src={src},beat={beat},vid=Math.random().toString(36).slice(2),cid='',n=0,timer=null,on=false,h=window.deviceHost;
-function want(){{return !(document.hidden||(h&&h.screen==='off'));}}
-function stop(){{on=false;clearTimeout(timer);v.removeAttribute('src');}}
-function load(){{clearTimeout(timer);on=true;cid=vid+'-'+(++n);v.src=src+'&vid='+cid+'&r='+Date.now();}}
-function sync(){{if(want()){{if(!on){{load();}}}}else if(on){{stop();}}}}
-setInterval(function(){{if(on){{new Image().src=beat+'&vid='+cid+'&r='+Date.now();}}}},{beat_ms});
-v.onerror=function(){{if(on){{timer=setTimeout(load,2000);}}}};
-document.addEventListener('visibilitychange',sync);
-document.addEventListener('freeze',stop);
-document.addEventListener('resume',sync);
-window.addEventListener('pagehide',stop);
-window.addEventListener('pageshow',sync);
-window.addEventListener('online',sync);
-if(h&&h.addEventListener){{
-h.addEventListener('suspend',stop);
-h.addEventListener('resume',function(){{setTimeout(sync,500);}});
-h.addEventListener('screenchange',sync);
-}}
-sync();
-</script></body></html>"""
+WEB_DIR = Path(__file__).absolute().parent / "web"
+ASSETS = {"app.js": "text/javascript", "style.css": "text/css"}
+PAGE_HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; "
+        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    ),
+}
+STALE_FRAME_SECONDS = 4.0
+FPS_WINDOW_SECONDS = 6.0
 
 
-def make_stream_jpeg(data: bytes) -> bytes | None:
-    """Downscale a snapshot to the web view width and re-encode it as JPEG."""
+def make_stream_jpeg(
+    data: bytes, width: int = WEBVIEW_FRAME_WIDTH, quality: int = WEBVIEW_JPEG_QUALITY
+) -> bytes | None:
+    """Downscale a snapshot to the given width and re-encode it as JPEG."""
     try:
         img = Image.open(io.BytesIO(data))
         if img.format == "JPEG":
-            img.draft("RGB", (WEBVIEW_FRAME_WIDTH * 2, WEBVIEW_FRAME_WIDTH * 2))
+            img.draft("RGB", (width * 2, width * 2))
         if img.mode != "RGB":
             img = img.convert("RGB")
-        if img.width > WEBVIEW_FRAME_WIDTH:
-            height = max(1, round(img.height * WEBVIEW_FRAME_WIDTH / img.width))
-            img = img.resize((WEBVIEW_FRAME_WIDTH, height), Image.Resampling.BILINEAR)
+        if img.width > width:
+            height = max(1, round(img.height * width / img.width))
+            img = img.resize((width, height), Image.Resampling.BILINEAR)
         buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=WEBVIEW_JPEG_QUALITY)
+        img.save(buf, format="JPEG", quality=quality)
         return buf.getvalue()
     except Exception as err:  # pylint: disable=broad-exception-caught
         _LOG.warning("Stream frame encoding failed: %s", err)
@@ -103,16 +98,43 @@ class FrameHub:
     def __init__(self, device: "CCTVDevice", index: int) -> None:
         self._device = device
         self._index = index
+        self._profile = WEBVIEW_PROFILES.get(device.webview_quality, WEBVIEW_PROFILES["efficient"])
         self._cond = asyncio.Condition()
         self._seq = 0
         self._jpeg = b""
         self._viewers = 0
         self._last_viewer = time.monotonic()
         self._task: asyncio.Task | None = None
+        self._last_at = 0.0
+        self._stamps: deque[float] = deque(maxlen=40)
 
     @property
     def viewers(self) -> int:
         return self._viewers
+
+    @property
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    @property
+    def age(self) -> float | None:
+        """Seconds since the last frame, or None before the first one."""
+        return time.monotonic() - self._last_at if self._last_at else None
+
+    @property
+    def fps(self) -> float:
+        """Frames per second over the last few seconds; 0 when the picture is stale."""
+        age = self.age
+        if age is None or age >= STALE_FRAME_SECONDS:
+            return 0.0
+        recent = [t for t in self._stamps if t >= self._last_at - FPS_WINDOW_SECONDS]
+        if len(recent) < 2 or recent[-1] == recent[0]:
+            return 0.0
+        return (len(recent) - 1) / (recent[-1] - recent[0])
+
+    @property
+    def latest(self) -> bytes:
+        return self._jpeg
 
     async def join(self) -> None:
         self._viewers += 1
@@ -136,6 +158,9 @@ class FrameHub:
             await asyncio.gather(task, return_exceptions=True)
 
     async def _publish(self, jpeg: bytes) -> None:
+        now = time.monotonic()
+        self._last_at = now
+        self._stamps.append(now)
         async with self._cond:
             self._seq += 1
             self._jpeg = jpeg
@@ -154,6 +179,7 @@ class FrameHub:
         future = loop.run_in_executor(
             _RTSP_POOL, read_keyframes, url, self._index + 1,
             lambda jpeg: self._publish_from_thread(loop, jpeg), stop,
+            self._profile["max_fps"], self._profile["decode_all"],
         )
         try:
             while not future.done():
@@ -167,7 +193,7 @@ class FrameHub:
 
     async def _snapshot_step(self, backoff: float) -> float:
         """One snapshot fetch; returns the backoff to use next."""
-        interval = 1.0 / WEBVIEW_MAX_FPS
+        interval = 1.0 / min(self._profile["max_fps"], WEBVIEW_MAX_FPS * 1.5)
         started = time.monotonic()
         data = await self._device.fetch_frame(self._index)
         jpeg = await asyncio.to_thread(make_stream_jpeg, data) if data else None
@@ -217,9 +243,14 @@ class StreamServer:
         self._devices: dict[str, "CCTVDevice"] = {}
         self._hubs: dict[tuple[str, int], FrameHub] = {}
         self._beats: dict[str, float] = {}
+        self._released: set[str] = set()
+        self._thumbs: dict[tuple[str, int], tuple[float, bytes]] = {}
+        self._thumb_locks: dict[tuple[str, int], asyncio.Lock] = {}
+        self._thumb_slots = asyncio.Semaphore(WEBVIEW_THUMB_CONCURRENCY)
         self._sock: socket.socket | None = None
         self._runner: web.AppRunner | None = None
         self._start_lock = asyncio.Lock()
+        self._index_html = ""
 
     @property
     def port(self) -> int:
@@ -250,14 +281,21 @@ class StreamServer:
     async def stop_hubs(self, identifier: str) -> None:
         for key in [k for k in self._hubs if k[0] == identifier]:
             await self._hubs.pop(key).stop()
+        for key in [k for k in self._thumbs if k[0] == identifier]:
+            self._thumbs.pop(key, None)
 
     async def start(self) -> None:
         async with self._start_lock:
             if self._runner or not self._sock:
                 return
+            self._index_html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
             app = web.Application()
             app.add_routes([
+                web.get("/app/{device}", self._app),
+                web.get("/app/assets/{name}", self._asset),
                 web.get("/view/{device}/{camera}", self._view),
+                web.get("/api/{device}/status", self._status),
+                web.get("/thumb/{device}/{camera}.jpg", self._thumb),
                 web.get("/stream/{device}/{camera}.mjpg", self._stream),
                 web.get("/beat/{device}/{camera}", self._beat),
                 web.get("/health", self._health),
@@ -272,6 +310,7 @@ class StreamServer:
         for hub in list(self._hubs.values()):
             await hub.stop()
         self._hubs.clear()
+        self._thumbs.clear()
         if self._runner:
             await self._runner.cleanup()
             self._runner = None
@@ -284,22 +323,37 @@ class StreamServer:
         supplied = request.headers.get(WEBVIEW_TOKEN_HEADER) or request.query.get("t", "")
         return bool(expected) and hmac.compare_digest(expected.encode(), supplied.encode())
 
-    def _lookup(self, request: web.Request) -> tuple["CCTVDevice", int]:
+    def _device(self, request: web.Request) -> "CCTVDevice":
         device = self._devices.get(request.match_info["device"])
+        if device is None:
+            raise web.HTTPNotFound()
+        if not self._authorized(request, device):
+            raise web.HTTPForbidden()
+        return device
+
+    def _lookup(self, request: web.Request) -> tuple["CCTVDevice", int]:
+        device = self._device(request)
         try:
             index = int(request.match_info["camera"]) - 1
         except ValueError:
             raise web.HTTPNotFound() from None
-        if device is None or not 0 <= index < len(device.camera_names):
+        if not 0 <= index < len(device.camera_names):
             raise web.HTTPNotFound()
-        if not self._authorized(request, device):
-            raise web.HTTPForbidden()
         return device, index
+
+    def _hub(self, device: "CCTVDevice", index: int) -> FrameHub:
+        key = (device.identifier, index)
+        hub = self._hubs.get(key)
+        if hub is None:
+            hub = self._hubs[key] = FrameHub(device, index)
+        return hub
 
     async def _beat(self, request: web.Request) -> web.Response:
         self._lookup(request)
         vid = request.query.get("vid", "")
-        if vid:
+        if vid and request.query.get("bye"):
+            self._released.add(vid)
+        elif vid:
             now = time.monotonic()
             self._beats[vid] = now
             if len(self._beats) > 64:
@@ -308,25 +362,100 @@ class StreamServer:
         return web.Response(status=204)
 
     def _beat_lost(self, vid: str, joined: float) -> bool:
-        return bool(vid) and time.monotonic() - self._beats.get(vid, joined) > WEBVIEW_BEAT_TIMEOUT
+        if not vid:
+            return False
+        return vid in self._released or time.monotonic() - self._beats.get(vid, joined) > WEBVIEW_BEAT_TIMEOUT
 
     async def _health(self, _request: web.Request) -> web.Response:
         return web.Response(text="ok")
 
+    async def _asset(self, request: web.Request) -> web.Response:
+        name = request.match_info["name"]
+        content_type = ASSETS.get(name)
+        if content_type is None:
+            raise web.HTTPNotFound()
+        return web.Response(
+            body=(WEB_DIR / name).read_bytes(), content_type=content_type, charset="utf-8", headers=PAGE_HEADERS
+        )
+
+    def _page(self, device: "CCTVDevice", camera: int, solo: bool) -> web.Response:
+        boot = {
+            "device": device.identifier,
+            "name": device.name,
+            "token": device.webview_token,
+            "cameras": [{"n": i + 1, "name": name} for i, name in enumerate(device.camera_names)],
+            "cam": camera,
+            "solo": solo,
+            "beat_ms": WEBVIEW_BEAT_SECONDS * 1000,
+        }
+        data = json.dumps(boot).replace("<", "\\u003c")
+        return web.Response(
+            text=self._index_html.replace("__BOOT__", data), content_type="text/html", headers=PAGE_HEADERS
+        )
+
+    async def _app(self, request: web.Request) -> web.Response:
+        device = self._device(request)
+        try:
+            camera = int(request.query.get("cam", "1"))
+        except ValueError:
+            camera = 1
+        camera = min(max(camera, 1), max(len(device.camera_names), 1))
+        return self._page(device, camera, request.query.get("solo") == "1")
+
     async def _view(self, request: web.Request) -> web.Response:
         device, index = self._lookup(request)
-        src = f"/stream/{device.identifier}/{index + 1}.mjpg?t={device.webview_token}"
-        beat = f"/beat/{device.identifier}/{index + 1}?t={device.webview_token}"
-        page = PAGE.format(title=escape(device.camera_names[index]), src=repr(src), beat=repr(beat),
-                           beat_ms=WEBVIEW_BEAT_SECONDS * 1000)
-        return web.Response(text=page, content_type="text/html", headers={"Cache-Control": "no-store"})
+        return self._page(device, index + 1, True)
+
+    async def _status(self, request: web.Request) -> web.Response:
+        device = self._device(request)
+        cameras = []
+        for index in range(len(device.camera_names)):
+            hub = self._hubs.get((device.identifier, index))
+            age = hub.age if hub else None
+            cameras.append({
+                "n": index + 1,
+                "live": bool(hub and hub.running and age is not None and age < STALE_FRAME_SECONDS),
+                "fps": round(hub.fps, 1) if hub else 0.0,
+                "age": round(age, 1) if age is not None else None,
+            })
+        return web.json_response(
+            {"cameras": cameras, "available": device.state != "UNAVAILABLE"}, headers={"Cache-Control": "no-store"}
+        )
+
+    async def _thumb_frame(self, device: "CCTVDevice", index: int) -> bytes | None:
+        hub = self._hubs.get((device.identifier, index))
+        if hub and hub.running and hub.age is not None and hub.age < STALE_FRAME_SECONDS and hub.latest:
+            data = hub.latest
+        else:
+            async with self._thumb_slots:
+                data = await device.fetch_frame(index)
+        if not data:
+            return None
+        return await asyncio.to_thread(make_stream_jpeg, data, WEBVIEW_THUMB_WIDTH, WEBVIEW_THUMB_QUALITY)
+
+    async def _thumb(self, request: web.Request) -> web.Response:
+        device, index = self._lookup(request)
+        key = (device.identifier, index)
+
+        def fresh() -> bytes | None:
+            entry = self._thumbs.get(key)
+            return entry[1] if entry and time.monotonic() - entry[0] < WEBVIEW_THUMB_TTL else None
+
+        jpeg = fresh()
+        if jpeg is None:
+            async with self._thumb_locks.setdefault(key, asyncio.Lock()):
+                jpeg = fresh()
+                if jpeg is None:
+                    jpeg = await self._thumb_frame(device, index)
+                    if jpeg:
+                        self._thumbs[key] = (time.monotonic(), jpeg)
+        if jpeg is None:
+            raise web.HTTPServiceUnavailable()
+        return web.Response(body=jpeg, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     async def _stream(self, request: web.Request) -> web.StreamResponse:
         device, index = self._lookup(request)
-        key = (device.identifier, index)
-        hub = self._hubs.get(key)
-        if hub is None:
-            hub = self._hubs[key] = FrameHub(device, index)
+        hub = self._hub(device, index)
         if sum(h.viewers for h in self._hubs.values()) >= WEBVIEW_MAX_VIEWERS:
             raise web.HTTPServiceUnavailable()
 
@@ -343,7 +472,7 @@ class StreamServer:
         try:
             while True:
                 if self._beat_lost(vid, joined):
-                    _LOG.info("[%s] Viewer of camera %d stopped responding", device.name, index + 1)
+                    _LOG.info("[%s] Viewer of camera %d went away", device.name, index + 1)
                     break
                 try:
                     seq, jpeg = await asyncio.wait_for(hub.next_frame(seq), 5)
@@ -362,5 +491,7 @@ class StreamServer:
             pass
         finally:
             hub.leave()
+            self._released.discard(vid)
+            self._beats.pop(vid, None)
             _LOG.info("[%s] Viewer left camera %d (%d watching)", device.name, index + 1, hub.viewers)
         return resp

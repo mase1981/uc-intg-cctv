@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="color-scheme" content="dark">
+  <title>Cameras</title>
+  <link rel="stylesheet" href="/app/assets/style.css">
+  <script src="/app/assets/app.js" defer></script>
+</head>
+<body>
+  <svg class="sprite" width="0" height="0" aria-hidden="true">
+    <symbol id="i-prev" viewBox="0 0 24 24"><path d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M8.6 18.6 10 20l8-8-8-8-1.4 1.4 6.6 6.6z"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z"/></symbol>
+    <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M8 4h2v6H4V8h4zm6 0h2v4h4v2h-6zM4 14h6v6H8v-4H4zm10 0h6v2h-4v4h-2z"/></symbol>
+    <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M12 5V2L8 6l4 4V7a5 5 0 0 1 4.6 7 5 5 0 0 1-8.6 1H6a7 7 0 1 0 6-10z"/></symbol>
+    <symbol id="i-tour" viewBox="0 0 24 24"><path d="M12 6V3L8 7l4 4V8a4 4 0 0 1 4 4c0 .7-.2 1.4-.6 2l1.5 1.5A6 6 0 0 0 12 6zm-4.9 2.5A6 6 0 0 0 12 18v3l4-4-4-4v3a4 4 0 0 1-4-4c0-.7.2-1.400.6-2z"/></symbol>
+    <symbol id="i-cam" viewBox="0 0 24 24"><path d="M17 10.500V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.500l4 4v-11z"/></symbol>
+    <symbol id="i-off" viewBox="0 0 24 24"><path d="M2.800 2.800 1.400 4.200 3 5.800V17a1 1 0 0 0 1 1h11.200l3.600 3.600 1.400-1.400zM17 7a1 1 0 0 0-1-1H8.800L17 14.200V10.500l4 4v-8z"/></symbol>
+  </svg>
+
+  <script type="application/json" id="boot">__BOOT__</script>
+
+  <div id="app" class="mode-focus ui">
+    <div id="glow"></div>
+
+    <header id="bar">
+      <div id="live" class="pill"><i class="dot"></i><span id="live-label">CONNECTING</span></div>
+      <h1 id="cam-name">Cameras</h1>
+      <span id="cam-count"></span>
+    </header>
+
+    <section id="stage" aria-label="Live camera">
+      <div id="rot">
+        <img class="feed" id="feed-a" alt="">
+        <img class="feed" id="feed-b" alt="">
+        <canvas id="freeze"></canvas>
+      </div>
+      <div id="veil" class="show">
+        <svg class="veil-icon"><use href="#i-cam"/></svg>
+        <strong id="veil-title">Connecting</strong>
+        <small id="veil-sub"></small>
+        <button id="retry" type="button" hidden>Try again</button>
+      </div>
+      <button id="prev" class="nav" type="button" aria-label="Previous camera"><svg><use href="#i-prev"/></svg></button>
+      <button id="next" class="nav" type="button" aria-label="Next camera"><svg><use href="#i-next"/></svg></button>
+      <div id="paused-badge"><svg><use href="#i-pause"/></svg>Paused</div>
+      <div id="tour-bar"><i id="tour-fill"></i></div>
+      <div id="toast" role="status"></div>
+    </section>
+
+    <nav id="tools" aria-label="Controls">
+      <button id="btn-pause" type="button" aria-label="Pause"><svg><use href="#i-pause"/></svg><span>Pause</span></button>
+      <button id="btn-tour" type="button" aria-label="Auto cycle"><svg><use href="#i-tour"/></svg><span id="tour-label">Tour</span></button>
+      <button id="btn-rotate" type="button" aria-label="Rotate"><svg><use href="#i-rotate"/></svg><span>Rotate</span></button>
+      <button id="btn-full" type="button" aria-label="Full screen"><svg><use href="#i-expand"/></svg><span>Full</span></button>
+    </nav>
+
+    <section id="wall" aria-label="Cameras"></section>
+  </div>
+</body>
+</html>

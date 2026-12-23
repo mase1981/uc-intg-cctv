@@ -35,8 +35,13 @@ def read_keyframes(
     camera_id: int,
     on_frame: Callable[[bytes], None],
     stop: threading.Event,
+    max_fps: float = WEBVIEW_MAX_FPS,
+    decode_all: bool = False,
 ) -> int:
-    """Deliver JPEG key frames to on_frame until stopped or the stream ends.
+    """Deliver JPEG frames to on_frame until stopped or the stream ends.
+
+    By default only key frames are decoded. With decode_all every frame is decoded
+    (needed for a smooth picture) and a frame is encoded whenever the duty cycle allows.
 
     Blocking: run it in a worker thread. Returns the number of frames delivered.
     """
@@ -56,9 +61,12 @@ def read_keyframes(
             if stop.is_set():
                 break
             started = time.monotonic()
-            # "ALL" discards the packet without decoding while the duty-cycle wait runs.
-            context.skip_frame = "NONKEY" if started >= ready_at else "ALL"
+            if not decode_all:
+                # "ALL" discards the packet without decoding while the duty-cycle wait runs.
+                context.skip_frame = "NONKEY" if started >= ready_at else "ALL"
             for frame in packet.decode():
+                if decode_all and started < ready_at:
+                    break
                 scale = min(WEBVIEW_FRAME_WIDTH / frame.width, 1.0)
                 image = frame.to_image(
                     width=max(1, round(frame.width * scale)),
@@ -69,7 +77,7 @@ def read_keyframes(
                 on_frame(buf.getvalue())
                 delivered += 1
                 took = time.monotonic() - started
-                ready_at = time.monotonic() + max(1.0 / WEBVIEW_MAX_FPS, took * DUTY_FACTOR)
+                ready_at = time.monotonic() + max(1.0 / max_fps, took * DUTY_FACTOR)
                 break
     except Exception as err:  # pylint: disable=broad-exception-caught
         _LOG.debug("RTSP key frame reader for camera %d ended: %s", camera_id, err)
