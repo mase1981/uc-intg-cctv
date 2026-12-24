@@ -60,6 +60,7 @@ def read_keyframes(
     delivered = 0
     ready_at = 0.0
     lower_priority()
+    opened_at = time.monotonic()
     try:
         container = av.open(
             rtsp_url,
@@ -68,6 +69,7 @@ def read_keyframes(
         )
         stream = container.streams.video[0]
         context = stream.codec_context
+        connected = time.monotonic()
         context.thread_type = "AUTO"
         context.thread_count = 0 if decode_all else 1
         for packet in container.demux(stream):
@@ -90,6 +92,12 @@ def read_keyframes(
                 on_frame(buf.getvalue())
                 delivered += 1
                 took = time.monotonic() - started
+                if delivered <= 3:
+                    _LOG.debug(
+                        "RTSP live camera %d frame %d: connect %.1fs, first frame at %.1fs, decode+encode %.1fs (%dx%d)",
+                        camera_id, delivered, connected - opened_at, time.monotonic() - opened_at, took,
+                        frame.width, frame.height,
+                    )
                 ready_at = time.monotonic() + max(1.0 / max_fps, took * DUTY_FACTOR)
                 break
     except Exception as err:  # pylint: disable=broad-exception-caught
