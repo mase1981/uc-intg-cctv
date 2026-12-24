@@ -71,7 +71,8 @@ STALE_FRAME_SECONDS = STALE_SMOOTH_SECONDS
 FPS_WINDOW_SECONDS = 6.0
 THUMB_PAGE_GRACE_SECONDS = 20.0
 THUMB_RETRY_SECONDS = 30.0
-THUMB_LIVE_GAP_SECONDS = 3.0
+THUMB_GAP_SECONDS = 0.3
+THUMB_LIVE_GAP_SECONDS = 1.0
 
 
 def make_stream_jpeg(
@@ -511,7 +512,6 @@ class StreamServer:
                 if index is None:
                     await asyncio.sleep(3.0)
                     continue
-                started = time.monotonic()
                 key = (ident, index)
                 jpeg = None
                 try:
@@ -523,8 +523,7 @@ class StreamServer:
                     self._thumb_fails.pop(key, None)
                 else:
                     self._thumb_fails[key] = (time.monotonic(), self._thumb_fails.get(key, (0.0, 0))[1] + 1)
-                took = time.monotonic() - started
-                await asyncio.sleep(max(took * 2, THUMB_LIVE_GAP_SECONDS) if live else min(took * 0.5, 2.0))
+                await asyncio.sleep(THUMB_LIVE_GAP_SECONDS if live else THUMB_GAP_SECONDS)
         except asyncio.CancelledError:
             raise
 
