@@ -73,6 +73,7 @@ THUMB_PAGE_GRACE_SECONDS = 20.0
 THUMB_RETRY_SECONDS = 30.0
 THUMB_GAP_SECONDS = 0.3
 THUMB_LIVE_GAP_SECONDS = 1.0
+THUMB_LIVE_MAX_AGE_SECONDS = 8.0
 
 
 def make_stream_jpeg(
@@ -120,6 +121,10 @@ class FrameHub:
     def stale_after(self) -> float:
         """Seconds without a frame before the picture counts as stalled (key-frame mode is slower)."""
         return STALE_SMOOTH_SECONDS if self._profile["decode_all"] else STALE_KEYFRAME_SECONDS
+
+    @property
+    def keyframe_only(self) -> bool:
+        return not self._profile["decode_all"]
 
     @property
     def running(self) -> bool:
@@ -507,7 +512,11 @@ class StreamServer:
         ident = device.identifier
         try:
             while time.monotonic() - self._page_seen.get(ident, 0.0) < THUMB_PAGE_GRACE_SECONDS:
-                live = any(hub.running for key, hub in self._hubs.items() if key[0] == ident)
+                running = [hub for key, hub in self._hubs.items() if key[0] == ident and hub.running]
+                live = bool(running)
+                if any(hub.age is None or hub.age > THUMB_LIVE_MAX_AGE_SECONDS for hub in running):
+                    await asyncio.sleep(1.0)
+                    continue
                 index = self._next_thumb(device)
                 if index is None:
                     await asyncio.sleep(3.0)
@@ -527,11 +536,19 @@ class StreamServer:
         except asyncio.CancelledError:
             raise
 
+    async def _stop_other_hubs(self, device: "CCTVDevice", keep: FrameHub) -> None:
+        """Only one camera decodes at a time in key-frame mode; two at once starve the Remote's UI."""
+        for key, other in list(self._hubs.items()):
+            if key[0] == device.identifier and other is not keep and other.running:
+                await other.stop()
+
     async def _stream(self, request: web.Request) -> web.StreamResponse:
         device, index = self._lookup(request)
         hub = self._hub(device, index)
         if sum(h.viewers for h in self._hubs.values()) >= WEBVIEW_MAX_VIEWERS:
             raise web.HTTPServiceUnavailable()
+        if hub.keyframe_only:
+            await self._stop_other_hubs(device, hub)
         await hub.join()
 
         resp = web.StreamResponse(headers={
@@ -549,7 +566,7 @@ class StreamServer:
                     _LOG.info("[%s] Viewer of camera %d went away", device.name, index + 1)
                     break
                 try:
-                    seq, jpeg = await asyncio.wait_for(hub.next_frame(seq), 5)
+                    seq, jpeg = await asyncio.wait_for(hub.next_frame(seq), 1)
                 except asyncio.TimeoutError:
                     if request.transport is None or request.transport.is_closing():
                         break
