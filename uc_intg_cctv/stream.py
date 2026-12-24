@@ -39,7 +39,6 @@ from uc_intg_cctv.const import (
     WEBVIEW_THUMB_WIDTH,
     WEBVIEW_TOKEN_HEADER,
 )
-
 from uc_intg_cctv.rtsp_stream import read_keyframes
 
 if TYPE_CHECKING:
@@ -254,6 +253,8 @@ class StreamServer:
         self._thumbs: dict[tuple[str, int], tuple[float, bytes]] = {}
         self._thumb_locks: dict[tuple[str, int], asyncio.Lock] = {}
         self._thumb_slots = asyncio.Semaphore(WEBVIEW_THUMB_CONCURRENCY)
+        self._tasks: set[asyncio.Task] = set()
+        self._warming: set[str] = set()
         self._sock: socket.socket | None = None
         self._runner: web.AppRunner | None = None
         self._start_lock = asyncio.Lock()
@@ -321,6 +322,8 @@ class StreamServer:
         for hub in list(self._hubs.values()):
             await hub.stop()
         self._hubs.clear()
+        for task in list(self._tasks):
+            task.cancel()
         self._thumbs.clear()
         if self._runner:
             await self._runner.cleanup()
@@ -421,7 +424,14 @@ class StreamServer:
         except ValueError:
             camera = 1
         camera = min(max(camera, 1), max(len(device.camera_names), 1))
-        return self._page(device, camera, request.query.get("solo") == "1")
+        solo = request.query.get("solo") == "1"
+        if not solo and device.identifier not in self._warming:
+            self._warming.add(device.identifier)
+            task = asyncio.get_running_loop().create_task(self._warm_thumbs(device))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+            task.add_done_callback(lambda _t: self._warming.discard(device.identifier))
+        return self._page(device, camera, solo)
 
     async def _view(self, request: web.Request) -> web.Response:
         device, index = self._lookup(request)
@@ -464,15 +474,31 @@ class StreamServer:
 
         jpeg = fresh()
         if jpeg is None:
-            async with self._thumb_locks.setdefault(key, asyncio.Lock()):
-                jpeg = fresh()
-                if jpeg is None:
-                    jpeg = await self._thumb_frame(device, index)
-                    if jpeg:
-                        self._thumbs[key] = (time.monotonic(), jpeg)
+            jpeg = await self._refresh_thumb(device, index)
         if jpeg is None:
             raise web.HTTPServiceUnavailable()
         return web.Response(body=jpeg, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    async def _refresh_thumb(self, device: "CCTVDevice", index: int) -> bytes | None:
+        key = (device.identifier, index)
+        async with self._thumb_locks.setdefault(key, asyncio.Lock()):
+            entry = self._thumbs.get(key)
+            if entry and time.monotonic() - entry[0] < WEBVIEW_THUMB_TTL:
+                return entry[1]
+            jpeg = await self._thumb_frame(device, index)
+            if jpeg:
+                self._thumbs[key] = (time.monotonic(), jpeg)
+            return jpeg
+
+    async def _warm_thumbs(self, device: "CCTVDevice") -> None:
+        for index in range(1, len(device.camera_names) + 1):
+            entry = self._thumbs.get((device.identifier, index))
+            if entry and time.monotonic() - entry[0] < WEBVIEW_THUMB_TTL:
+                continue
+            try:
+                await self._refresh_thumb(device, index)
+            except Exception as err:  # pylint: disable=broad-exception-caught
+                _LOG.debug("Thumbnail warm-up for camera %d failed: %s", index, err)
 
     async def _stream(self, request: web.Request) -> web.StreamResponse:
         device, index = self._lookup(request)

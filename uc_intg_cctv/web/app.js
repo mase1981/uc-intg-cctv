@@ -46,15 +46,28 @@
     $("live-label").textContent = label;
   }
 
+  function showPoster() {
+    const el = $("veil");
+    const tile = tiles[state.cam - 1];
+    el.style.backgroundImage = tile && tile.url ? "url(" + tile.url + ")" : "";
+    el.classList.toggle("poster", !!(tile && tile.url));
+    veil("Connecting", camName(state.cam));
+  }
+
   function veil(title, sub, fail, retry) {
     const el = $("veil");
     el.classList.add("show");
     el.classList.toggle("fail", !!fail);
+    if (fail) { el.classList.remove("poster"); el.style.backgroundImage = ""; }
     $("veil-title").textContent = title;
     $("veil-sub").textContent = sub || "";
     $("retry").hidden = !retry;
   }
-  const unveil = () => $("veil").classList.remove("show");
+  const unveil = () => {
+    const el = $("veil");
+    el.classList.remove("show", "poster");
+    el.style.backgroundImage = "";
+  };
 
   function beacon(extra) {
     if (!state.cid) return;
@@ -91,7 +104,7 @@
     state.on = true;
     state.lastOk = Date.now();
     setPill("warn", "CONNECTING");
-    if (!feeds[state.front].classList.contains("on")) veil("Connecting", camName(state.cam));
+    if (!feeds[state.front].classList.contains("on") || state.cam !== previousCam) showPoster();
 
     img.onload = () => {
       if (gen !== state.gen) return;

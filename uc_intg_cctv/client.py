@@ -134,6 +134,7 @@ class CCTVClient:
         self._last_error_terminal: bool = False
         self._credential_error: CredentialError | None = None
         self._rtsp_inflight: Future | None = None
+        self._rtsp_urls: dict[tuple[str | None, int], str] = {}
 
     @property
     def rtsp_busy(self) -> bool:
@@ -641,6 +642,9 @@ class CCTVClient:
         """Get RTSP URL for a camera via GetLiveViewPath API."""
         if not self._session or not self._synology_sid:
             return None
+        cached = self._rtsp_urls.get((self._synology_sid, camera_id))
+        if cached:
+            return cached
         try:
             data = await self._synology_json(
                 "SYNO.SurveillanceStation.Camera",
@@ -654,6 +658,7 @@ class CCTVClient:
             for p in paths or []:
                 rtsp = p.get("rtspPath", "")
                 if rtsp:
+                    self._rtsp_urls[(self._synology_sid, camera_id)] = rtsp
                     return rtsp
         except Exception as err:
             _LOG.debug("GetLiveViewPath failed for camera %d: %s", camera_id, err)
@@ -677,6 +682,8 @@ class CCTVClient:
         self._rtsp_inflight = future
         try:
             data = await asyncio.wait_for(asyncio.shield(future), timeout=RTSP_GRAB_TIMEOUT)
+            if not data:
+                self._rtsp_urls.pop((self._synology_sid, camera_id), None)
             return data
         except asyncio.TimeoutError:
             _LOG.debug("RTSP frame grab timeout for camera %d", camera_id)
