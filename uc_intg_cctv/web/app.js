@@ -8,11 +8,10 @@
   const auth = "t=" + encodeURIComponent(boot.token);
   const api = (path) => path + (path.includes("?") ? "&" : "?") + auth;
   const TOUR = [0, 5, 10, 30];
-  const THUMB_MS = 3000;
   const THUMB_TICK_MS = 400;
-  const THUMB_TIMEOUT_MS = 25000;
+  const THUMB_TIMEOUT_MS = 10000;
   const STALL_MS = 20000;
-  const FIRST_FRAME_MS = 12000;
+  const FIRST_FRAME_MS = 25000;
   const app = $("app");
   const stage = $("stage");
   const feeds = [$("feed-a"), $("feed-b")];
@@ -210,7 +209,7 @@
       tile.append(img, num, badge, name);
       tile.addEventListener("click", () => { tile.blur(); selectCamera(cam.n, 0); });
       wall.append(tile);
-      tiles.push({ el: tile, img, n: cam.n, failures: 0, visible: true, url: "", next: 0 });
+      tiles.push({ el: tile, img, n: cam.n, visible: true, url: "", stamp: 0, want: 0 });
     });
     if ("IntersectionObserver" in window) {
       const observer = new IntersectionObserver((entries) => {
@@ -231,55 +230,39 @@
 
   let thumbTimer = 0;
   let thumbBusy = false;
-  let thumbGapUntil = 0;
   function startThumbs() {
     if (thumbTimer || state.full || !count || boot.solo) return;
     thumbTimer = setInterval(thumbTick, THUMB_TICK_MS);
-    thumbTick();
+    pollStatus();
   }
   function stopThumbs() { clearInterval(thumbTimer); thumbTimer = 0; }
 
-  async function loadThumb(tile) {
+  async function loadThumb(tile, stamp) {
+    const abort = new AbortController();
+    const cut = setTimeout(() => abort.abort(), THUMB_TIMEOUT_MS);
     try {
-      const abort = new AbortController();
-      const cut = setTimeout(() => abort.abort(), THUMB_TIMEOUT_MS);
-      let response;
-      try {
-        response = await fetch(api("/thumb/" + boot.device + "/" + tile.n + ".jpg"), { cache: "no-store", signal: abort.signal });
-      } finally {
-        clearTimeout(cut);
-      }
-      if (!response.ok) throw new Error(String(response.status));
+      const response = await fetch(api("/thumb/" + boot.device + "/" + tile.n + ".jpg"), { cache: "no-store", signal: abort.signal });
+      if (!response.ok) return;
       const url = URL.createObjectURL(await response.blob());
       const old = tile.url;
       tile.url = url;
       tile.img.src = url;
       if (old) URL.revokeObjectURL(old);
-      tile.failures = 0;
+      tile.stamp = stamp;
       tile.img.classList.add("ok");
-      tile.el.classList.remove("off");
-      return true;
-    } catch {
-      tile.failures += 1;
-      if (tile.failures >= 2) tile.el.classList.add("off");
-      return false;
+    } catch { /* the next status poll asks again */ } finally {
+      clearTimeout(cut);
     }
   }
 
   async function thumbTick() {
-    const now = Date.now();
-    if (thumbBusy || now < thumbGapUntil || !wanted()) return;
-    const due = tiles.filter((t) => t.visible && now >= t.next).sort((a, b) => a.next - b.next)[0];
+    if (thumbBusy || !wanted()) return;
+    const due = tiles.find((t) => t.want && t.want !== t.stamp);
     if (!due) return;
     thumbBusy = true;
-    const started = Date.now();
-    let ok = false;
     try {
-      ok = await loadThumb(due);
+      await loadThumb(due, due.want);
     } finally {
-      const took = Date.now() - started;
-      due.next = Date.now() + (ok ? Math.max(THUMB_MS, took * 20) : Math.max(THUMB_MS * 2, took * 20));
-      thumbGapUntil = Date.now() + took;
       thumbBusy = false;
     }
   }
@@ -287,9 +270,15 @@
   async function pollStatus() {
     if (!wanted()) return;
     try {
-      const response = await fetch(api("/api/" + boot.device + "/status"), { cache: "no-store" });
+      const response = await fetch(api("/api/" + boot.device + "/status" + (boot.solo ? "" : "?grid=1")), { cache: "no-store" });
       if (!response.ok) return;
       const data = await response.json();
+      tiles.forEach((tile, i) => {
+        const cam = data.cameras[i];
+        if (!cam) return;
+        tile.want = cam.thumb;
+        tile.el.classList.toggle("off", cam.failures >= 2);
+      });
       const mine = data.cameras[state.cam - 1];
       const showing = state.on && feeds[state.front].classList.contains("on");
       tiles.forEach((tile) => tile.el.classList.toggle("live", showing && tile.n === state.cam));

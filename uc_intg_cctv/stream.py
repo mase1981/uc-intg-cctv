@@ -33,7 +33,6 @@ from uc_intg_cctv.const import (
     WEBVIEW_MAX_FPS,
     WEBVIEW_MAX_VIEWERS,
     WEBVIEW_PROFILES,
-    WEBVIEW_THUMB_CONCURRENCY,
     WEBVIEW_THUMB_QUALITY,
     WEBVIEW_THUMB_TTL,
     WEBVIEW_THUMB_WIDTH,
@@ -70,6 +69,9 @@ STALE_SMOOTH_SECONDS = 5.0
 STALE_KEYFRAME_SECONDS = 15.0
 STALE_FRAME_SECONDS = STALE_SMOOTH_SECONDS
 FPS_WINDOW_SECONDS = 6.0
+THUMB_PAGE_GRACE_SECONDS = 20.0
+THUMB_RETRY_SECONDS = 30.0
+THUMB_LIVE_GAP_SECONDS = 3.0
 
 
 def make_stream_jpeg(
@@ -251,10 +253,10 @@ class StreamServer:
         self._beats: dict[str, float] = {}
         self._released: dict[str, float] = {}
         self._thumbs: dict[tuple[str, int], tuple[float, bytes]] = {}
-        self._thumb_locks: dict[tuple[str, int], asyncio.Lock] = {}
-        self._thumb_slots = asyncio.Semaphore(WEBVIEW_THUMB_CONCURRENCY)
+        self._thumb_fails: dict[tuple[str, int], tuple[float, int]] = {}
+        self._page_seen: dict[str, float] = {}
         self._tasks: set[asyncio.Task] = set()
-        self._warming: set[str] = set()
+        self._workers: set[str] = set()
         self._sock: socket.socket | None = None
         self._runner: web.AppRunner | None = None
         self._start_lock = asyncio.Lock()
@@ -289,8 +291,9 @@ class StreamServer:
     async def stop_hubs(self, identifier: str) -> None:
         for key in [k for k in self._hubs if k[0] == identifier]:
             await self._hubs.pop(key).stop()
-        for key in [k for k in self._thumbs if k[0] == identifier]:
-            self._thumbs.pop(key, None)
+        for store in (self._thumbs, self._thumb_fails):
+            for key in [k for k in store if k[0] == identifier]:
+                store.pop(key, None)
 
     async def start(self) -> None:
         async with self._start_lock:
@@ -425,12 +428,8 @@ class StreamServer:
             camera = 1
         camera = min(max(camera, 1), max(len(device.camera_names), 1))
         solo = request.query.get("solo") == "1"
-        if not solo and device.identifier not in self._warming:
-            self._warming.add(device.identifier)
-            task = asyncio.get_running_loop().create_task(self._warm_thumbs(device))
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
-            task.add_done_callback(lambda _t: self._warming.discard(device.identifier))
+        if not solo:
+            self._page_alive(device)
         return self._page(device, camera, solo)
 
     async def _view(self, request: web.Request) -> web.Response:
@@ -439,11 +438,17 @@ class StreamServer:
 
     async def _status(self, request: web.Request) -> web.Response:
         device = self._device(request)
+        if request.query.get("grid") == "1":
+            self._page_alive(device)
         cameras = []
         for index in range(len(device.camera_names)):
-            hub = self._hubs.get((device.identifier, index))
+            key = (device.identifier, index)
+            hub = self._hubs.get(key)
             age = hub.age if hub else None
+            thumb = self._thumbs.get(key)
             cameras.append({
+                "thumb": round(thumb[0] * 1000) if thumb else 0,
+                "failures": self._thumb_fails.get(key, (0.0, 0))[1],
                 "n": index + 1,
                 "live": bool(hub and hub.running and age is not None and age < hub.stale_after),
                 "fps": round(hub.fps, 1) if hub else 0.0,
@@ -454,51 +459,74 @@ class StreamServer:
         )
 
     async def _thumb_frame(self, device: "CCTVDevice", index: int) -> bytes | None:
-        hub = self._hubs.get((device.identifier, index))
-        if hub and hub.running and hub.age is not None and hub.age < hub.stale_after and hub.latest:
-            data = hub.latest
-        else:
-            async with self._thumb_slots:
-                data = await device.fetch_frame(index)
+        data = await device.fetch_frame(index)
         if not data:
             return None
         return await asyncio.to_thread(make_stream_jpeg, data, WEBVIEW_THUMB_WIDTH, WEBVIEW_THUMB_QUALITY)
 
     async def _thumb(self, request: web.Request) -> web.Response:
         device, index = self._lookup(request)
-        key = (device.identifier, index)
+        entry = self._thumbs.get((device.identifier, index))
+        if entry is None:
+            raise web.HTTPNotFound()
+        return web.Response(body=entry[1], content_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
-        def fresh() -> bytes | None:
+    def _page_alive(self, device: "CCTVDevice") -> None:
+        self._page_seen[device.identifier] = time.monotonic()
+        if device.identifier not in self._workers:
+            self._workers.add(device.identifier)
+            task = asyncio.get_running_loop().create_task(self._thumb_worker(device))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+            task.add_done_callback(lambda _t: self._workers.discard(device.identifier))
+
+    def _next_thumb(self, device: "CCTVDevice") -> int | None:
+        """The camera whose thumbnail is missing or oldest, once it is due for a refresh."""
+        now = time.monotonic()
+        due: list[tuple[float, int]] = []
+        for index in range(len(device.camera_names)):
+            key = (device.identifier, index)
             entry = self._thumbs.get(key)
-            return entry[1] if entry and time.monotonic() - entry[0] < WEBVIEW_THUMB_TTL else None
-
-        jpeg = fresh()
-        if jpeg is None:
-            jpeg = await self._refresh_thumb(device, index)
-        if jpeg is None:
-            raise web.HTTPServiceUnavailable()
-        return web.Response(body=jpeg, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
-
-    async def _refresh_thumb(self, device: "CCTVDevice", index: int) -> bytes | None:
-        key = (device.identifier, index)
-        async with self._thumb_locks.setdefault(key, asyncio.Lock()):
-            entry = self._thumbs.get(key)
-            if entry and time.monotonic() - entry[0] < WEBVIEW_THUMB_TTL:
-                return entry[1]
-            jpeg = await self._thumb_frame(device, index)
-            if jpeg:
-                self._thumbs[key] = (time.monotonic(), jpeg)
-            return jpeg
-
-    async def _warm_thumbs(self, device: "CCTVDevice") -> None:
-        for index in range(1, len(device.camera_names) + 1):
-            entry = self._thumbs.get((device.identifier, index))
-            if entry and time.monotonic() - entry[0] < WEBVIEW_THUMB_TTL:
+            failed = self._thumb_fails.get(key)
+            if failed and failed[1] and now - failed[0] < min(WEBVIEW_THUMB_TTL, THUMB_RETRY_SECONDS):
                 continue
-            try:
-                await self._refresh_thumb(device, index)
-            except Exception as err:  # pylint: disable=broad-exception-caught
-                _LOG.debug("Thumbnail warm-up for camera %d failed: %s", index, err)
+            if entry is None:
+                due.append((0.0, index))
+            elif now - entry[0] >= WEBVIEW_THUMB_TTL:
+                due.append((entry[0], index))
+        return min(due)[1] if due else None
+
+    async def _thumb_worker(self, device: "CCTVDevice") -> None:
+        """Fill and refresh grid thumbnails one camera at a time while the page is open.
+
+        One grab costs an RTSP session plus a full-size decode on the Remote, so the page
+        never triggers grabs itself. While a camera is live the worker slows down so the
+        live picture keeps the CPU.
+        """
+        ident = device.identifier
+        try:
+            while time.monotonic() - self._page_seen.get(ident, 0.0) < THUMB_PAGE_GRACE_SECONDS:
+                live = any(hub.running for key, hub in self._hubs.items() if key[0] == ident)
+                index = self._next_thumb(device)
+                if index is None:
+                    await asyncio.sleep(3.0)
+                    continue
+                started = time.monotonic()
+                key = (ident, index)
+                jpeg = None
+                try:
+                    jpeg = await self._thumb_frame(device, index)
+                except Exception as err:  # pylint: disable=broad-exception-caught
+                    _LOG.debug("Thumbnail for camera %d failed: %s", index + 1, err)
+                if jpeg:
+                    self._thumbs[key] = (time.monotonic(), jpeg)
+                    self._thumb_fails.pop(key, None)
+                else:
+                    self._thumb_fails[key] = (time.monotonic(), self._thumb_fails.get(key, (0.0, 0))[1] + 1)
+                took = time.monotonic() - started
+                await asyncio.sleep(max(took * 2, THUMB_LIVE_GAP_SECONDS) if live else min(took * 0.5, 2.0))
+        except asyncio.CancelledError:
+            raise
 
     async def _stream(self, request: web.Request) -> web.StreamResponse:
         device, index = self._lookup(request)

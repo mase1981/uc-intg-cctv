@@ -29,7 +29,7 @@ from uc_intg_cctv.const import (
 _LOG = logging.getLogger(__name__)
 
 RTSP_SOCKET_TIMEOUT_US = 5_000_000
-DUTY_FACTOR = 2.0
+DUTY_FACTOR = 1.0
 DECODER_NICE = 15
 
 
